@@ -1,0 +1,99 @@
+#!/bin/sh
+# Fake PlantUML used by the test-suite. It mimics the command-line interface
+# and error output of the real executable closely enough for PlantView, and is
+# controlled by directives embedded in the diagram source:
+#
+#   ' FAKE_SLEEP <seconds>   sleep in a background child before producing output
+#   ' FAKE_MARKER <file>     the sleeping child appends to <file> when it wakes
+#   ' FAKE_FAIL              report a syntax error on (0-based) line 1
+#   ' FAKE_CRASH             print a Java exception and exit 1
+#   ' FAKE_NOOUTPUT          exit 0 without producing any output
+#   ' FAKE_MULTI             produce two diagrams
+#   ' FAKE_PDF_CRASH         syntax error that crashes PDF error rendering, as
+#                            PlantUML 1.2020 does; `-syntax` reports line 1
+#
+# If $FAKE_LOG is set every invocation appends its arguments to that file.
+
+[ -n "$FAKE_LOG" ] && echo "$*" >> "$FAKE_LOG"
+
+fmt=""; out=""; pipe=0; src=""; syntax=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -version) echo "PlantUML version 9.9.9 (fake)"; exit 0 ;;
+    -txt) fmt=atxt ;;
+    -utxt) fmt=utxt ;;
+    -t*) fmt="${1#-t}" ;;
+    -o) shift; out="$1" ;;
+    -pipe) pipe=1 ;;
+    -syntax) syntax=1; pipe=1 ;;
+    -charset) shift ;;
+    -*) ;;
+    *) src="$1" ;;
+  esac
+  shift
+done
+
+if [ "$pipe" = 1 ]; then
+  content=$(cat)
+else
+  content=$(cat "$src") || exit 1
+fi
+
+has_raw() { printf '%s\n' "$content" | grep -q "^' $1"; }
+if [ "$syntax" = 1 ]; then
+  if has_raw FAKE_PDF_CRASH || has_raw FAKE_FAIL; then
+    printf 'ERROR\n1\nSyntax Error?\nSome diagram description contains errors\n'
+    exit 200
+  fi
+  exit 0
+fi
+
+directive() { printf '%s\n' "$content" | sed -n "s/^' $1 *//p" | head -n 1; }
+has() { printf '%s\n' "$content" | grep -q "^' $1"; }
+
+sleep_for=$(directive FAKE_SLEEP)
+marker=$(directive FAKE_MARKER)
+if [ -n "$sleep_for" ]; then
+  ( sleep "$sleep_for"; [ -n "$marker" ] && echo late >> "$marker" ) &
+  wait $!
+fi
+
+if has FAKE_CRASH; then
+  echo 'Exception in thread "main" java.lang.OutOfMemoryError: Java heap space' >&2
+  exit 1
+fi
+if has FAKE_NOOUTPUT; then exit 0; fi
+if has FAKE_PDF_CRASH && [ "$fmt" = pdf ]; then
+  [ "$pipe" = 0 ] && : > "$out/$(basename "${src%.*}").pdf"
+  echo 'Exception in thread "main" java.lang.UnsupportedOperationException: PDF' >&2
+  echo '	at net.sourceforge.plantuml.error.PSystemError.exportDiagramNow(PSystemError.java:234)' >&2
+  exit 1
+fi
+
+emit() { # $1 = destination ("-" for stdout)
+  if [ "$1" = "-" ]; then printf 'FAKE %s\n%s\n' "$fmt" "$content"
+  else printf 'FAKE %s\n%s\n' "$fmt" "$content" > "$1"; fi
+}
+
+if [ "$pipe" = 1 ]; then
+  emit -
+else
+  name=$(basename "$src"); stem="${name%.*}"
+  emit "$out/$stem.$fmt"
+  if has FAKE_MULTI; then emit "$out/${stem}_001.$fmt"; fi
+fi
+
+if has FAKE_FAIL; then
+  echo "protocolVersion=1" >&2
+  echo "status=ERROR" >&2
+  echo "lineNumber=1" >&2
+  echo "label=Syntax Error?" >&2
+  if [ "$pipe" = 1 ]; then
+    printf 'ERROR\n1\nSyntax Error?\n' >&2
+  else
+    echo "Error line 1 in file: $src" >&2
+  fi
+  echo "Some diagram description contains errors" >&2
+  exit 200
+fi
+exit 0

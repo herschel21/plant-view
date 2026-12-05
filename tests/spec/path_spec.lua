@@ -1,0 +1,47 @@
+local path = require("plantview.utils.path")
+local h = require("tests.helpers")
+
+describe("utils.path", function()
+  after_each(h.cleanup)
+
+  it("computes relative paths", function()
+    assert.equals("b/c.puml", path.relative("/a/b/c.puml", "/a"))
+    assert.equals("", path.relative("/a", "/a"))
+    assert.is_nil(path.relative("/ab/c", "/a"))
+    assert.equals("a/b", path.relative("/a/b", "/"))
+  end)
+
+  it("makes paths absolute and collapses dot segments", function()
+    assert.equals("/a/c", path.absolute("/a/b/../c/./"))
+    assert.equals(vim.uv.os_homedir() .. "/x", path.absolute("~/x"))
+  end)
+
+  it("does not expand environment variables in file names", function()
+    assert.equals("/tmp/$HOME/x", path.normalize("/tmp/$HOME/x"))
+  end)
+
+  it("extracts stems", function()
+    assert.equals("my diagram", path.stem("/x/my diagram.puml"))
+    assert.equals("a.b", path.stem("a.b.puml"))
+    assert.equals("noext", path.stem("noext"))
+  end)
+
+  it("creates and removes nested directories containing spaces", function()
+    local base = h.tmpdir()
+    local dir = base .. "/with space/nested dir"
+    assert.is_true(path.mkdir_p(dir))
+    assert.is_true(path.is_dir(dir))
+    h.write(dir .. "/f.txt", "x")
+    assert.is_true(path.rm_rf(base .. "/with space"))
+    assert.is_false(path.exists(base .. "/with space"))
+  end)
+
+  it("finds the project root from markers, falling back to the file directory", function()
+    local base = h.tmpdir()
+    vim.fn.mkdir(base .. "/proj/.git", "p")
+    vim.fn.mkdir(base .. "/proj/sub", "p")
+    assert.equals(base .. "/proj", path.find_root(base .. "/proj/sub/a.puml", { ".git" }))
+    vim.fn.mkdir(base .. "/loose", "p")
+    assert.equals(base .. "/loose", path.find_root(base .. "/loose/a.puml", { "no-such-marker" }))
+  end)
+end)

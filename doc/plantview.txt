@@ -1,0 +1,450 @@
+*plantview.txt*    VimTeX-like PlantUML compilation and preview for Neovim
+
+                                                       *plantview* *PlantView*
+
+==============================================================================
+CONTENTS                                                  *plantview-contents*
+
+  1. Introduction ............................ |plantview-introduction|
+  2. Requirements ............................ |plantview-requirements|
+  3. Setup ................................... |plantview-setup|
+  4. Configuration ........................... |plantview-configuration|
+  5. Commands ................................ |plantview-commands|
+  6. Lua API ................................. |plantview-api|
+  7. Output formats and locations ............ |plantview-output|
+  8. Automatic compilation ................... |plantview-auto-compile|
+  9. Diagnostics ............................. |plantview-diagnostics|
+ 10. Viewer .................................. |plantview-viewer|
+ 11. Status, statusline and events ........... |plantview-status|
+ 12. Troubleshooting ......................... |plantview-troubleshooting|
+ 13. Limitations ............................. |plantview-limitations|
+
+==============================================================================
+1. INTRODUCTION                                       *plantview-introduction*
+
+PlantView compiles PlantUML diagrams in the background while you edit them,
+much like VimTeX does for LaTeX:
+>
+    nvim architecture.puml
+    " edit ... PlantView compiles to .plantview/architecture.pdf
+    :PlantViewOpen
+<
+Compilation is fully asynchronous. Results are staged in a temporary
+directory and published atomically, so a failed or cancelled compilation
+never replaces the last good artifact.
+
+==============================================================================
+2. REQUIREMENTS                                       *plantview-requirements*
+
+- Neovim 0.10 or newer (developed and tested on 0.13-dev).
+- A `plantuml` executable (tested with PlantUML 1.2020.02) and the Java
+  runtime it needs.
+- `xdg-open` on Linux to open PDF/PNG/SVG files, unless
+  |plantview-viewer.command| is set. On macOS `open` is used (untested).
+
+Run `:checkhealth plantview` to verify the setup.
+
+==============================================================================
+3. SETUP                                                     *plantview-setup*
+
+The plugin works without configuration. To change options call: >lua
+
+    require("plantview").setup({ compile = { format = "svg" } })
+<
+                                                        *plantview-filetype*
+PlantView registers the `plantuml` filetype for `*.puml`, `*.pu`,
+`*.plantuml` and `*.iuml`, but only for extensions that no other filetype
+rule claims already. Neovim ships no PlantUML syntax file; install one
+separately (e.g. aklt/plantuml-syntax) for highlighting.
+
+When lazy-loading the plugin on the `plantuml` filetype, register the
+filetype in your own configuration first, because detection is part of the
+plugin: >lua
+
+    vim.filetype.add({ extension = { puml = "plantuml" } })
+<
+==============================================================================
+4. CONFIGURATION                                     *plantview-configuration*
+
+Defaults: >lua
+
+    require("plantview").setup({
+      auto_compile = true,
+      debug = false,
+      compile = {
+        format = "pdf",
+        debounce = 1000,
+        on_change = true,
+        on_save = true,
+        save_before_compile = true,
+        timeout = 30000,
+        notify_success = false,
+      },
+      output = {
+        directory = ".plantview",
+        clean_on_exit = false,
+        root_markers = { ".git", ".hg", ".svn", ".plantview" },
+      },
+      compiler = {
+        backend = "executable",
+        executable = "plantuml",
+        args = {},
+      },
+      viewer = {
+        auto_open = false,
+        command = nil,
+      },
+      diagnostics = {
+        enabled = true,
+        location_list = true,
+        notify = true,
+      },
+    })
+<
+Options are validated by |plantview.setup()|. Unknown keys, wrong types and
+invalid values raise one error listing every problem. List values replace
+the defaults instead of being merged.
+
+*plantview-auto_compile*            boolean (default: true)
+    Whether automatic compilation is enabled for newly attached buffers.
+    Toggle per buffer with |:PlantViewToggle|.
+
+*plantview-debug*                   boolean (default: false)
+    Also append log messages to `stdpath("log")/plantview.log`. Recent
+    messages are always shown by |:PlantViewInfo|.
+
+*plantview-compile.format*          string (default: "pdf")
+    Output format: "pdf", "png", "svg", "txt" or "utxt".
+
+*plantview-compile.debounce*        integer, milliseconds (default: 1000)
+    Delay after the last edit before an automatic compilation starts.
+
+*plantview-compile.on_change*       boolean (default: true)
+    Compile automatically after edits (debounced).
+
+*plantview-compile.on_save*         boolean (default: true)
+    Compile when the buffer is written.
+
+*plantview-compile.save_before_compile*  boolean (default: true)
+    Write a modified buffer before compiling it. When false, unsaved
+    contents are piped to PlantUML instead. See |plantview-auto-compile|.
+
+*plantview-compile.timeout*         integer, milliseconds (default: 30000)
+    Kill compilations that run longer than this.
+
+*plantview-compile.notify_success*  boolean (default: false)
+    Notify after successful automatic compilations. Manual compilations
+    always report success.
+
+*plantview-output.directory*        string (default: ".plantview")
+    Output directory. A relative path is relative to the project root. An
+    absolute path (or one starting with `~`) is shared by all projects; the
+    source's full directory path is then mirrored below it.
+
+*plantview-output.clean_on_exit*    boolean (default: false)
+    Delete the artifacts generated during the session when Neovim exits.
+
+*plantview-output.root_markers*     list of strings
+    Files or directories that mark the project root. Without a match the
+    source file's directory is the root.
+
+*plantview-compiler.backend*        string (default: "executable")
+    Only "executable" is supported in this release.
+
+*plantview-compiler.executable*     string (default: "plantuml")
+    Command name looked up in $PATH, or a path to the executable.
+
+*plantview-compiler.args*           list of strings (default: {})
+    Extra arguments inserted before PlantView's own arguments, for
+    example `{ "-charset", "UTF-8" }`. Each element is passed verbatim;
+    no shell is involved.
+
+*plantview-viewer.auto_open*        boolean (default: false)
+    Open the viewer once per buffer after its first successful
+    compilation.
+
+*plantview-viewer.command*          nil, string, list or function
+    Viewer for PDF, PNG and SVG artifacts. A string or list is used as the
+    command and the artifact path is appended. A function is called as
+    `fn(path, format)`. nil uses the system default (see
+    |plantview-viewer|).
+
+*plantview-diagnostics.enabled*     boolean (default: true)
+    Publish |vim.diagnostic| entries and location lists.
+
+*plantview-diagnostics.location_list*  boolean (default: true)
+    Fill the location list on errors.
+
+*plantview-diagnostics.notify*      boolean (default: true)
+    Notify on compilation failures.
+
+==============================================================================
+5. COMMANDS                                               *plantview-commands*
+
+All commands act on the current buffer and report an error when it is not a
+PlantUML buffer (except |:PlantViewInfo|).
+
+                                                          *:PlantViewCompile*
+:PlantViewCompile [format]
+    Compile now. With a format argument ("pdf", "png", "svg", "txt" or
+    "utxt"; completion is available) the buffer switches to that format,
+    which later automatic compilations and |:PlantViewOpen| also use.
+
+                                                             *:PlantViewOpen*
+:PlantViewOpen
+    Open the artifact of the current format. If none exists yet, compile
+    first and open it when compilation succeeds.
+
+                                                             *:PlantViewStop*
+:PlantViewStop
+    Cancel the running compilation and any pending automatic compilation.
+    Automatic compilation stays enabled; the next edit compiles again.
+
+                                                           *:PlantViewToggle*
+:PlantViewToggle
+    Toggle automatic compilation for the buffer. Enabling it compiles
+    immediately if the artifact is missing or out of date.
+
+                                                            *:PlantViewClean*
+:PlantViewClean
+    Delete the current file's artifacts for all formats.
+:PlantViewClean!
+    Delete every PlantView artifact and staging directory in the project's
+    output directory. Only files with artifact extensions are removed.
+    Refuses to run when the output directory is the project root, one of
+    its ancestors, `/` or the home directory.
+
+                                                             *:PlantViewInfo*
+:PlantViewInfo
+    Show the compiler path and version, project root, output directory,
+    status, artifact, and the command line, exit code and output of the
+    last compilation, followed by recent log messages. `q` closes it.
+
+==============================================================================
+6. LUA API                                                     *plantview-api*
+
+Action functions return `ok, message` and report failures with
+|vim.notify()|, so they can be used in mappings directly. `bufnr` defaults to
+the current buffer.
+
+require("plantview").setup({opts})                        *plantview.setup()*
+    Validate and apply options. Raises an error for invalid options.
+
+require("plantview").compile({opts})                    *plantview.compile()*
+    Compile. {opts}: `bufnr`, `format`.
+
+require("plantview").open({opts})                          *plantview.open()*
+    Same as |:PlantViewOpen|. {opts}: `bufnr`.
+
+require("plantview").stop({opts})                          *plantview.stop()*
+    Same as |:PlantViewStop|. {opts}: `bufnr`.
+
+require("plantview").toggle({opts})                      *plantview.toggle()*
+    Same as |:PlantViewToggle|. Returns the new state (boolean).
+
+require("plantview").clean({opts})                        *plantview.clean()*
+    Same as |:PlantViewClean|. {opts}: `bufnr`, `all`. Returns the list of
+    removed files.
+
+require("plantview").info({opts})                          *plantview.info()*
+    Same as |:PlantViewInfo|.
+
+require("plantview").status({bufnr})                     *plantview.status()*
+    See |plantview-status|.
+
+require("plantview").statusline({bufnr})             *plantview.statusline()*
+    See |plantview-statusline|.
+
+Keymaps ~
+                                                           *plantview-keymaps*
+PlantView defines no mappings. Example: >lua
+
+    vim.api.nvim_create_autocmd("FileType", {
+      pattern = "plantuml",
+      callback = function(ev)
+        local o = { buffer = ev.buf }
+        vim.keymap.set("n", "<localleader>ll", "<cmd>PlantViewToggle<cr>", o)
+        vim.keymap.set("n", "<localleader>lv", "<cmd>PlantViewOpen<cr>", o)
+        vim.keymap.set("n", "<localleader>lk", "<cmd>PlantViewStop<cr>", o)
+      end,
+    })
+<
+==============================================================================
+7. OUTPUT FORMATS AND LOCATIONS                             *plantview-output*
+
+    Format   Flag    Artifact ~
+    pdf      -tpdf   <name>.pdf
+    png      -tpng   <name>.png
+    svg      -tsvg   <name>.svg
+    txt      -txt    <name>.txt       (PlantUML writes .atxt)
+    utxt     -utxt   <name>.utxt.txt  (kept apart from txt)
+
+Artifacts mirror the source tree below the output directory, so files with
+the same name in different directories do not collide: >
+
+    project/architecture.puml   -> project/.plantview/architecture.pdf
+    project/net/diagram.puml    -> project/.plantview/net/diagram.pdf
+    project/db/diagram.puml     -> project/.plantview/db/diagram.pdf
+<
+A file with several diagrams produces `<name>.<ext>` for the first and
+`<name>_001.<ext>`, `<name>_002.<ext>`, ... for the following ones.
+
+Each compilation writes into a private staging directory beside the
+artifact. Results are moved into place with an atomic rename only when the
+compilation succeeded and is still the newest one for the buffer. The error
+image PlantUML writes for invalid diagrams is discarded, and the previous
+artifact is kept and marked stale.
+
+==============================================================================
+8. AUTOMATIC COMPILATION                              *plantview-auto-compile*
+
+PlantView attaches to every buffer with the `plantuml` filetype. Nothing is
+compiled when a file is opened.
+
+Every edit restarts the buffer's debounce timer. When it expires the latest
+contents are compiled:
+
+- With |plantview-compile.save_before_compile| (default) a modified buffer
+  is written with `:write`, which honours 'fileformat', 'fileencoding' and
+  |BufWritePre| autocommands. In insert mode the write is postponed until
+  |InsertLeave|. This write does not trigger an additional "on save"
+  compilation.
+- Otherwise the buffer contents are piped to `plantuml -pipe`, with the
+  working directory set to the file's directory so that relative
+  `!include` statements resolve as usual. Unmodified buffers are compiled
+  from disk.
+
+Writing the buffer yourself compiles at once if
+|plantview-compile.on_save| is set.
+
+                                                       *plantview-generation*
+Each buffer has its own timer, job and state. A new request cancels the
+buffer's running job (SIGTERM to its process group, SIGKILL after two
+seconds). Every request and every |:PlantViewStop| increments the buffer's
+generation; a result may publish its artifact, status and diagnostics only
+while its generation is current. Stale results are discarded.
+
+Deleting or wiping a buffer cancels its job and releases its timer,
+autocommands and diagnostics. Renaming a buffer (|:saveas|) resets its
+artifact. On exit running jobs are terminated and staging directories are
+removed.
+
+==============================================================================
+9. DIAGNOSTICS                                         *plantview-diagnostics*
+
+For syntax errors PlantView sets |vim.diagnostic| entries (namespace
+"plantview") and fills the location list of every window showing the buffer
+(title "PlantView: <file>"). Use |:lopen| and |:ll| to jump to errors.
+Errors located in included files point to those files. A successful
+compilation clears both. Location lists created by others are never
+replaced or cleared.
+
+Failure notifications are not repeated while automatic compilation keeps
+failing with the same error; manual compilations always notify.
+
+                                                       *plantview-error-kinds*
+    Kind                 Meaning ~
+    compile_error        PlantUML rejected the diagram
+    missing_executable   plantuml not found or not executable
+    missing_dependency   plantuml could not start (e.g. no Java)
+    timeout              exceeded |plantview-compile.timeout|
+    crash                Java exception or killed by a signal
+    no_output            succeeded but produced no file
+    io_error             output directory could not be written
+    write_error          the buffer could not be written
+    no_file              the buffer has no file name
+
+Cancelled jobs set the status to "cancelled" and are not errors.
+
+PlantUML 1.2020 throws an exception instead of reporting a syntax error when
+the output format is PDF. PlantView then runs `plantuml -syntax` on the same
+content to recover the line number and message.
+
+                                                     *plantview-parser-rules*
+The parser consists of independent rules. Add one with: >lua
+
+    require("plantview.diagnostics.parser").register("mine",
+      function(lines, ctx, emit)
+        -- emit({ lnum = 3, text = "message", type = "E", priority = 2 })
+      end)
+<
+`lnum` is 1-based. PlantUML itself reports 0-based line numbers, which the
+built-in rules convert.
+
+==============================================================================
+10. VIEWER                                                  *plantview-viewer*
+
+|:PlantViewOpen| opens:
+
+- pdf, png, svg: with |plantview-viewer.command|, or `xdg-open` (Linux),
+  `open` (macOS) or |vim.ui.open()| otherwise. The viewer runs detached
+  and errors from it are reported.
+- txt, utxt: in a read-only scratch buffer in a vertical split, which is
+  refreshed after each successful compilation while it is open. `q`
+  closes it. The cursor stays in the source window.
+
+Nothing opens automatically unless |plantview-viewer.auto_open| is set.
+
+==============================================================================
+11. STATUS, STATUSLINE AND EVENTS                           *plantview-status*
+
+|plantview.status()| returns nil when PlantView is not attached to the
+buffer, otherwise a table with these fields:
+
+    status       "idle", "pending", "compiling", "success", "failed",
+                 "cancelled"
+    format       active output format
+    auto         automatic compilation enabled
+    generation   current generation number
+    artifact     path of the last good artifact (or nil)
+    artifacts    all artifacts of a multi-diagram file
+    stale        artifact is older than the buffer or the last
+                 compilation failed
+    error_kind   see |plantview-error-kinds| (when status is "failed")
+    message      failure summary
+    duration_ms  duration of the last compilation
+
+                                                      *plantview-statusline*
+|plantview.statusline()| returns a short string such as
+"PlantUML pdf compiling" or "PlantUML pdf ok*" (`*` means stale), or ""
+when PlantView is not attached.
+
+                                                          *plantview-events*
+`User` autocommands, with the status table in `ev.data`:
+    PlantViewAttach             PlantView attached to a buffer
+    PlantViewStatus             the status changed
+    PlantViewCompileStarted     a compilation started
+    PlantViewCompileSucceeded   an artifact was published
+    PlantViewCompileFailed      a compilation failed
+    PlantViewCompileCancelled   a compilation was cancelled
+
+==============================================================================
+12. TROUBLESHOOTING                                *plantview-troubleshooting*
+
+- "PlantUML not available": install PlantUML or set
+  |plantview-compiler.executable|.
+- "missing dependency": install a Java runtime or fix $JAVA_HOME.
+- PDF fails with NoClassDefFoundError (batik, fop): the PlantUML
+  distribution lacks the PDF libraries. Install them or use svg/png.
+- Slow compilation: every run starts a JVM. Increase
+  |plantview-compile.debounce| or disable |plantview-compile.on_change|.
+- Formatters run on every automatic save: that is `:write` running
+  |BufWritePre|. Set |plantview-compile.save_before_compile| to false to
+  avoid writing.
+- Anything else: |:PlantViewInfo| shows the exact command line, exit code
+  and compiler output; set |plantview-debug| for a log file.
+
+==============================================================================
+13. LIMITATIONS                                        *plantview-limitations*
+
+- Only the executable backend exists (no JAR or Docker backend).
+- In pipe mode, files with several diagrams are not split into separate
+  artifacts.
+- Line numbers are converted from 0-based, as verified with PlantUML
+  1.2020.02.
+- A file named `foo_001.puml` next to a multi-diagram `foo.puml` shares
+  artifact names with the second diagram of `foo.puml`.
+- When automatic saving is on and another program changed the file,
+  Neovim's "file changed" confirmation may appear on the automatic write.
+
+ vim:tw=78:ts=8:noet:ft=help:norl:

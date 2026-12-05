@@ -1,0 +1,4 @@
+.plantview/
+.tests/
+*.log
+doc/tags
